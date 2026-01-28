@@ -1,0 +1,76 @@
+//===================================================================
+//EXTRACTING LAND COVER CLASSIFICATION AT POINTS
+// WRITTEN BY M HUGHES FOR KMB RSF MANUSCRIPT
+// NOTE - roi is drawn manually in GEE 
+//=====================================================================
+
+//--------------------------------------------------------------------------
+// 1. LOAD YOUR POINT DATA
+//--------------------------------------------------------------------------
+var pts = ee.FeatureCollection('**[Your Asset Name]**');
+
+// Create a function to add geometry from Lat/Long columns
+var addGeometry = function(feature) {
+  var lat = ee.Number(feature.get('Lat'));
+  var lon = ee.Number(feature.get('Long'));
+  var point = ee.Geometry.Point([lon, lat]);
+  return feature.setGeometry(point);
+};
+
+// Apply to all features
+var caribouPoints = pts.map(addGeometry);
+//print('Total caribou points:', caribouPoints.size());
+
+//--------------------------------------------------------------------------
+// 2. LOAD AND CLIP LAND COVER DATA
+//--------------------------------------------------------------------------
+// Load the NALCMS land cover dataset (2020 release) - it's an Image, not ImageCollection
+var nalcms = ee.Image('USGS/NLCD_RELEASES/2020_REL/NALCMS');
+
+// Clip the land cover data to your study area for faster processing
+var landCover = nalcms.select('landcover').clip(roi);
+
+// Optional: Visualize the land cover on the map
+Map.centerObject(roi);
+Map.addLayer(landCover, {min: 1, max: 19, palette: ['green', 'yellow', 'blue']}, 'Land Cover');
+
+//--------------------------------------------------------------------------
+// 3. EXTRACT LAND COVER VALUES AT EACH POINT
+//--------------------------------------------------------------------------
+// Sample the land cover image at each caribou point location
+var sampledPoints = landCover.sampleRegions({
+  collection: caribouPoints,
+  properties: ['WLH_ID', 'pointId', 'indexId'],  // Keep only these columns
+  scale: 30,  // NALCMS resolution is 30m
+  geometries: false  // Don't include geometry in export to reduce file size
+});
+
+//--------------------------------------------------------------------------
+// 4. RENAME THE LAND COVER COLUMN FOR CLARITY
+//--------------------------------------------------------------------------
+// The sampled value will be called 'landcover' by default, rename it to 'landCover'
+var finalPoints = sampledPoints.map(function(feature) {
+  return feature.set('landCover', feature.get('landcover'))
+    .select(['WLH_ID', 'pointId', 'indexId', 'landCover']);  // Keep only desired columns
+});
+
+//--------------------------------------------------------------------------
+// 5. PRINT SAMPLE OF RESULTS TO VERIFY
+//--------------------------------------------------------------------------
+// Print first 5 features to check that extraction worked
+print('Sample of caribou points with land cover (first 5):', 
+  finalPoints.limit(5));
+
+//--------------------------------------------------------------------------
+// 6. EXPORT TO GOOGLE DRIVE
+//--------------------------------------------------------------------------
+Export.table.toDrive({
+  collection: finalPoints,
+  description: 'Caribou_LandCover_Extraction',
+  folder: '**[Your Folder Name]**',
+  fileNamePrefix: '**[Your File Name]**',
+  fileFormat: 'CSV'
+});
+
+// Print message to confirm export task is ready
+print('Export task created! Check the Tasks tab to run the export.');
