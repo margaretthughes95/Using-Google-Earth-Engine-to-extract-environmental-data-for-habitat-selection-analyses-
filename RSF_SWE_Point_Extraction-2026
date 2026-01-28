@@ -1,0 +1,96 @@
+// ==============================================================================
+// Extracting snow water equivalent (SWE) per point
+// Written by M Hughes for extraction of variables in GEE to be used for further analysis of habitat selection 
+// NOTE - roi is manually drawn in GEE 
+// NOTE - SWE has a really coarse scale and is more looking at regional patterns. 
+// NOTE - there has not been a recent update for this data but at the time the most recent date of monitoring fell within this data's date frame. 
+// ======================================================================================
+
+// Load the telemetry points feature collection
+var pts = ee.FeatureCollection('**[Your Asset Name]**');
+
+// CREATE GEOMETRIES FROM LAT/LONG COLUMNS
+pts = pts.map(function(feature) {
+  var lon = ee.Number(feature.get('Long'));
+  var lat = ee.Number(feature.get('Lat'));
+  return feature.setGeometry(ee.Geometry.Point([lon, lat]));
+});
+
+// Convert to date objects
+var convertToDateTime = function(feature) {
+  var year = ee.Number(feature.get('Year'));
+  var month = ee.Number(feature.get('Month'));
+  var day = ee.Number(feature.get('Day'));
+  var dateObj = ee.Date.fromYMD(year, month, day);
+  return feature.set({'ComputedDate': dateObj});
+};
+
+var ptsWithDateTime = pts.map(convertToDateTime);
+
+// Select only the columns we need
+var selectedColumns = ptsWithDateTime.select(['WLH_ID', 'pointId', 'indexId', 'ComputedDate']);
+
+print('First 5 points:', selectedColumns.limit(5));
+
+
+Map.centerObject(roi);
+
+// Load the ERA5 snow depth dataset
+var dataset = ee.ImageCollection('ECMWF/ERA5_LAND/DAILY_AGGR')
+  .filter(ee.Filter.date('2000-01-01', '2024-12-31'))
+  .select('snow_depth_water_equivalent')
+  .map(function(image) {
+    return image.clip(roi);
+  });
+
+print('SWE dataset loaded');
+
+// Extract SWE for each point on its specific date
+var pointsWithSWE = selectedColumns.map(function(feature) {
+  var pointDate = ee.Date(feature.get('ComputedDate'));
+  var pointGeometry = feature.geometry();
+  
+  // Filter to get image for this specific date
+  var sweImage = dataset
+    .filterDate(pointDate, pointDate.advance(1, 'day'))
+    .first();
+  
+  // Sample the SWE value
+  var sweValue = ee.Algorithms.If(
+    ee.Algorithms.IsEqual(sweImage, null),
+    ee.Number(-9999), // Missing data flag
+    ee.Number(sweImage.reduceRegion({
+      reducer: ee.Reducer.first(),
+      geometry: pointGeometry,
+      scale: 11132, // ERA5-Land native resolution
+      maxPixels: 1e9
+    }).get('snow_depth_water_equivalent'))
+  );
+  
+  // Return only the required columns
+  return ee.Feature(null, {
+    'WLH_ID': feature.get('WLH_ID'),
+    'pointId': feature.get('pointId'),
+    'indexId': feature.get('indexId'),
+    'SWE': sweValue
+  });
+});
+
+// Print sample results
+print('Sample of points with SWE:', pointsWithSWE.limit(10));
+
+// Export to CSV
+Export.table.toDrive({
+  collection: pointsWithSWE,
+  description: 'SWE_KMB_DateSpecific',
+  folder: '**[Your Folder Name]**',
+  fileNamePrefix: '**[Your File Name]**',
+  fileFormat: 'CSV',
+  selectors: ['WLH_ID', 'pointId', 'indexId', 'SWE']
+});
+
+print('========================================');
+print('Export task created!');
+print('Click "Run" in Tasks tab to start export.');
+print('Check CSV for -9999 values (missing data).');
+print('========================================');
