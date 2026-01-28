@@ -1,0 +1,144 @@
+// ============================================================================
+// TOPOGRAPHIC POSITION INDEX (TPI) - ON-THE-FLY SAMPLING AT POINTS
+// Written by M Hughes - for GEE 
+// NOTE - roi is drawn manually in GEE to clip 
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// 1. LOAD YOUR POINT DATA
+// ----------------------------------------------------------------------------
+var pts = ee.FeatureCollection('**[Your Asset Name]**');
+
+// Create a function to add geometry from Lat/Long columns
+var addGeometry = function(feature) {
+  var lat = ee.Number(feature.get('Lat'));
+  var lon = ee.Number(feature.get('Long'));
+  var point = ee.Geometry.Point([lon, lat]);
+  return feature.setGeometry(point);
+};
+
+// Apply to all features
+var caribouPoints = pts.map(addGeometry);
+
+//print('Total caribou points:', caribouPoints.size());
+
+// ----------------------------------------------------------------------------
+// 2. LOAD ELEVATION DATA
+// ----------------------------------------------------------------------------
+// Load the elevation dataset - keep at native resolution
+var elevation = ee.Image('USGS/SRTMGL1_003').select('elevation').clip(roi);
+
+print('Elevation loaded');
+
+// ----------------------------------------------------------------------------
+// 3. FUNCTION TO CALCULATE TPI AT A SINGLE POINT
+// ----------------------------------------------------------------------------
+// This function calculates TPI at two scales for each point
+var calculateTPIatPoint = function(feature) {
+  
+  // Get the point geometry
+  var point = feature.geometry();
+  
+  // Create a 250m buffer around the point
+  var buffer250 = point.buffer(250);
+  
+  // Create a 2500m buffer around the point  
+  var buffer2500 = point.buffer(2500);
+  
+  // Get elevation at the exact point location
+  var pointElevation = elevation.reduceRegion({
+    reducer: ee.Reducer.first(),
+    geometry: point,
+    scale: 30
+  }).get('med');
+  
+  // Calculate MEAN elevation within 250m buffer
+  var meanElev250 = elevation.reduceRegion({
+    reducer: ee.Reducer.mean(),
+    geometry: buffer250,
+    scale: 30,
+    maxPixels: 1e9
+  }).get('med');
+  
+  // Calculate MEAN elevation within 2500m buffer
+  var meanElev2500 = elevation.reduceRegion({
+    reducer: ee.Reducer.mean(),
+    geometry: buffer2500,
+    scale: 30,
+    maxPixels: 1e9
+  }).get('med');
+  
+  // Calculate TPI250 = point elevation - mean elevation within 250m
+  var tpi250 = ee.Number(pointElevation).subtract(ee.Number(meanElev250));
+  
+  // Calculate TPI2500 = point elevation - mean elevation within 2500m
+  var tpi2500 = ee.Number(pointElevation).subtract(ee.Number(meanElev2500));
+  
+  // Add TPI values as properties to the feature
+  return feature.set({
+    'TPI250': tpi250,
+    'TPI2500': tpi2500,
+    'elev_point': pointElevation,
+    'elev_mean_250m': meanElev250,
+    'elev_mean_2500m': meanElev2500
+  });
+};
+
+// ----------------------------------------------------------------------------
+// 4. APPLY TPI CALCULATION TO ALL POINTS
+// ----------------------------------------------------------------------------
+print('Calculating TPI for all points... this may take a few minutes');
+
+// Map the function over all caribou points
+var pointsWithTPI = caribouPoints.map(calculateTPIatPoint);
+
+// Print sample to verify
+print('Sample of points with TPI (first 5):', pointsWithTPI.limit(5));
+
+// ----------------------------------------------------------------------------
+// 5. EXPORT TO CSV
+// ----------------------------------------------------------------------------
+Export.table.toDrive({
+  collection: pointsWithTPI,
+  description: 'caribou_TPI_extraction_buffered',
+  folder: '**[Your Folder Name]**',
+  fileNamePrefix: '**[Your File Name]**',
+  fileFormat: 'CSV'
+  // Exports all columns including original data + TPI250 + TPI2500
+});
+
+print('Export task ready - go to Tasks tab and click Run');
+
+// ----------------------------------------------------------------------------
+// 6. VISUALIZE ON MAP (OPTIONAL)
+// ----------------------------------------------------------------------------
+Map.centerObject(roi, 7);
+
+// Add elevation for reference
+Map.addLayer(elevation, 
+             {min: 0, max: 2500, palette: ['blue', 'green', 'yellow', 'red']}, 
+             'Elevation', false);
+
+// Add random sample of points with TPI values
+// Color code by TPI250 value (approximate visualization)
+var pointsSample = pointsWithTPI
+  .randomColumn('random')
+  .filter(ee.Filter.lt('random', 0.005));  // 0.5% of points
+
+Map.addLayer(pointsSample, {color: 'yellow'}, 'Caribou Points (0.5% sample)');
+
+// Add ROI boundary
+Map.addLayer(roi, {color: 'black'}, 'ROI', false);
+
+// ============================================================================
+// NOTES:
+// - This approach calculates TPI individually for each point
+// - No full raster creation = avoids memory issues
+// - For each point:
+//   * TPI250 = elevation at point - mean elevation within 250m radius
+//   * TPI2500 = elevation at point - mean elevation within 2500m radius
+// - Positive TPI = point is higher than its surroundings (ridge)
+// - Negative TPI = point is lower than its surroundings (valley)
+// - Near-zero TPI = flat area or mid-slope
+// - Export includes diagnostic columns (elev_point, elev_mean_250m, etc.)
+// ============================================================================
