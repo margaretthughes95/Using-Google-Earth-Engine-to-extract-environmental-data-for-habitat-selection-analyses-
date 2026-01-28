@@ -1,0 +1,144 @@
+//========================================================
+// CREATING RANDOM POINTS TO SAMPLE THE 'AVAILABLE' HABITAT FOR HABITAT SELECITON ANALYSES
+// Written by M Hughes 
+// Updated on Jan 11th for Manuscript Revisions
+// this is done within a 1100m buffer around each used point (550m radius)
+//==================================================================
+
+// Function to create 'Lat' and 'Long' from the feature's geometry
+var addLatLongFromGeometry = function(feature) {
+  var geom = feature.geometry();
+  var coords = geom.coordinates();
+  var longitude = coords.get(0);
+  var latitude = coords.get(1);
+  return feature.set({
+    'Lat': latitude,
+    'Long': longitude
+  });
+};
+
+// At the top, add iteration control
+var numAvailablePoints = 100;  // Change this to test different ratios - based on comments from reviewers of manuscripts updated to 100 BUT this takes a really long time (unsure yet if it is feasible). 
+var iterationNumber = 1;  // Change this for different runs to test stability
+var targetDU = 'NorthernMountain';  // CHANGE THIS for each DU you want to process
+
+// Import the FeatureCollection of points
+var pts = ee.FeatureCollection('**[Your Asset Name]**'); // the RAW data containing the locations!! 
+
+// Filter to only the target DU
+var pts = pts.filter(ee.Filter.eq('DU', targetDU));
+
+print(pts.limit(10));
+//Add Layer to Map
+Map.addLayer(pts);
+Map.centerObject(pts);
+
+// Function to convert Date field to a date type
+var convertToDate = function(feature) {
+  var date = ee.Date(feature.get('Date'));
+  return feature.set('Date', date);
+};
+
+// Apply the conversion to the FeatureCollection
+var ptsWithDate = pts.map(convertToDate);
+
+// Add "used" column to original points with value 1
+var addUsedColumnToOriginal = function(feature) {
+  return feature.set('used', 1); // Set "used" column to 1 for original points
+};
+
+// Function to generate random points within a 1500-meter radius for each feature
+var generateRandomPoints = function(feature) {
+  var point = feature.geometry();
+  var buffer = point.buffer(1100);
+  var dateInMillis = ee.Date(feature.get('Date')).millis();
+  
+  // Add iteration number to seed for different runs
+  var wlhId = ee.Number.parse(feature.get('WLH_ID')).multiply(1000);
+  var seed = dateInMillis.add(iterationNumber * 1000000).add(wlhId);
+  
+  var randomPoints = ee.FeatureCollection.randomPoints({
+    region: buffer,
+    points: numAvailablePoints,  // Changed from 10 to variable
+    seed: seed  // Modified seed
+  });
+  
+  randomPoints = randomPoints.map(function(randomPoint) {
+    return randomPoint.set({
+      'WLH_ID': feature.get('WLH_ID'),
+      'Population': feature.get('Population'),
+      'Sex': feature.get('Sex'),
+      'Date': feature.get('Date'),
+      'DateTime' : feature.get('DateTime'),
+      'Month': feature.get('Month'),        // Added
+      'Day': feature.get('Day'),            // Added
+      'Year': feature.get('Year'),          // Added
+      'Time': feature.get('Time'),          // Added
+      'pointId' : feature.get('pointId'),
+      'used': 0 // is it used or available? 
+    });
+  });
+  return randomPoints;
+};
+
+// Convert Date field to timestamp (number of milliseconds since epoch)
+var convertDateToTimestamp = function(feature) {
+  var date = ee.Date(feature.get('Date'));
+  return feature.set('Date', date.millis()); // Convert Date to milliseconds
+};
+
+// Add latitude and longitude columns to the feature collection
+var addLatLong = function(featureCollection) {
+  return featureCollection.map(addLatLongFromGeometry);
+};
+
+// Function to select only the required columns
+var selectColumns = function(feature) {
+  return feature.select(['WLH_ID', 'Population', 'Date', 
+  'DateTime','Lat', 'Long', 'Month', 'Day', 'Year', 'Time', 'pointId', 'used', 'Sex']);  // Added Month, Day, Year, Time
+};
+
+// Get unique years in the dataset
+var uniqueYears = ptsWithDate.aggregate_array('Year').distinct();
+
+// Loop over each year and process the data
+// this speeds up the process here (limiting memory issues) and in the EVI extraction phase. 
+uniqueYears.evaluate(function(years) {
+  years.forEach(function(year) {
+    // Filter points for this specific year
+    var ptsForYear = ptsWithDate.filter(ee.Filter.eq('Year', year));
+    
+    // Add the "used" column to original points
+    var ptsForYearWithUsed = ptsForYear.map(addUsedColumnToOriginal);
+    
+    // Convert Date field to timestamp
+    ptsForYearWithUsed = ptsForYearWithUsed.map(convertDateToTimestamp);
+    
+    // Apply the random point generation for this year
+    var randomPointsForYear = ptsForYear.map(generateRandomPoints).flatten();
+    
+    // Convert Date field in random points to timestamp
+    randomPointsForYear = randomPointsForYear.map(convertDateToTimestamp);
+    
+    // Add Lat/Long columns to both original and random points
+    ptsForYearWithUsed = addLatLong(ptsForYearWithUsed);
+    randomPointsForYear = addLatLong(randomPointsForYear);
+    
+    // Combine original points with random points
+    var combinedPoints = ptsForYearWithUsed.merge(randomPointsForYear);
+    
+    // Select only the required columns
+    combinedPoints = combinedPoints.map(selectColumns);
+    
+    // Export the combined results as an asset
+    Export.table.toAsset({
+      collection: combinedPoints,
+      description: 'RandomPoints_' + targetDU + '_' + year + '_ratio' + numAvailablePoints + '_iter' + iterationNumber,
+      assetId: '**[Your Desired Asset ID Prefix]' + [Identifying Info]  + '_' + year + '_ratio' + numAvailablePoints + '_iter' + iterationNumber
+    });
+
+    // Optional: Print to verify the export setup
+    print('Exporting combined points for DU: ' + targetDU + ', year:', year);
+    print(combinedPoints.limit(10), "combined points exported");
+  });
+});
