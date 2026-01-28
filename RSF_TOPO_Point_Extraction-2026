@@ -1,0 +1,101 @@
+//==========================================================
+// EXPORTING ELEVATION, SLOPE, NORTHNESS, AND EASTNESS 
+// Written by M Hughes to be run in GEE
+// ==========================================================
+// Load the telemetry points feature collection
+var pts = ee.FeatureCollection('**[Your Asset Name}**');
+
+
+// CREATE GEOMETRIES FROM LAT/LONG COLUMNS
+pts = pts.map(function(feature) {
+  var lon = ee.Number(feature.get('Long'));
+  var lat = ee.Number(feature.get('Lat'));
+  return feature.setGeometry(ee.Geometry.Point([lon, lat]));
+});
+// Skip the DateTime conversion since we don't need it for terrain analysis
+// Directly select columns we need, excluding problematic date fields
+var selectedColumns = pts.select(['Lat', 'Long', 'Population', 'WLH_ID', 
+                                 'pointId', 'used', 'indexId']);
+                                 
+
+
+print(selectedColumns.limit(10), 'Selected Points');
+
+// Define region of interest (ROI)
+//var roi = selectedColumns.geometry().bounds().buffer(10000);
+// NOTE: roi was drawn manually for this in GEE and named roi 
+
+
+
+// Load SRTM 30m elevation dataset (better resolution for BC)
+var elevation = ee.Image('USGS/SRTMGL1_003').select('elevation').clip(roi);
+
+
+// Calculate slope and aspect from elevation
+var terrain = ee.Terrain.products(elevation);
+var slope = terrain.select('slope');
+var aspect = terrain.select('aspect');
+// After creating elevation
+var tri = elevation.subtract(elevation.focal_mean(3, 'square')).abs().rename('TRI');
+
+// Convert aspect to radians for trigonometric calculations
+var aspectRadians = aspect.multiply(Math.PI).divide(180);
+
+// Calculate northness (cosine of the aspect)
+var northness = aspectRadians.cos().rename('northness');
+
+// Calculate eastness (sine of the aspect)
+var eastness = aspectRadians.sin().rename('eastness');
+
+// Combine all the layers into one image
+var terrainImage = elevation.addBands(slope)
+                          .addBands(northness)
+                          .addBands(eastness)
+                          .addBands(tri);  // ADD THIS
+
+// Directly sample and add terrain data to each point in selectedColumns
+var updatedPts = selectedColumns.map(function(feature) {
+  // Sample the terrain image at the point location
+  var sampled = terrainImage.reduceRegion({
+    reducer: ee.Reducer.first(), // Use .first() to get the first available value
+    geometry: feature.geometry(),
+    scale: 30, // Use a 30m resolution
+    maxPixels: 1e12 // Increase limit to handle large datasets
+  });
+  
+  // Create a new feature with ONLY the necessary fields to avoid date issues
+  return ee.Feature(feature.geometry(), {
+    'Lat': feature.get('Lat'),
+    'Long': feature.get('Long'),
+    'Population': feature.get('Population'),
+    'WLH_ID': feature.get('WLH_ID'),
+    'pointId': feature.get('pointId'),
+    'used': feature.get('used'),
+    'indexId': feature.get('indexId'),
+    'elevation': sampled.get('med'),
+    'slope': sampled.get('slope'),
+    'northness': sampled.get('northness'),
+    'eastness': sampled.get('eastness'),
+    'TRI': sampled.get('TRI')
+  });
+});
+
+// Print the updated points to check if the new properties have been added
+print(updatedPts.limit(1), 'Points with Elevation, Slope, Northness, and Eastness');
+
+// Add layers to the map for visualization
+Map.addLayer(elevation, {min: 0, max: 3000, palette: ['blue', 'green', 'yellow', 'red']}, 'Elevation');
+Map.addLayer(slope, {min: 0, max: 60, palette: ['white', 'black']}, 'Slope');
+Map.addLayer(northness, {min: -1, max: 1, palette: ['blue', 'white', 'green']}, 'Northness');
+Map.addLayer(eastness, {min: -1, max: 1, palette: ['blue', 'white', 'green']}, 'Eastness');
+//Map.addLayer(updatedPts, {}, 'Telemetry Points with Terrain Data');
+//Map.centerObject(roi);
+
+// Export the table to Google Drive
+Export.table.toDrive({
+  collection: updatedPts,
+  description: 'Topo_KMB_SM', 
+  folder: '**[Your Folder Name}**', 
+  fileNamePrefix: '**[Your File Name}**', 
+  fileFormat: 'CSV'
+});
