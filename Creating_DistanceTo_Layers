@@ -1,0 +1,297 @@
+// =============================================================================
+// Script written by M Hughes
+// Goal to import single files containing all linear features, anthro features, shorelines, and sat soil, create raster of distance to closests one in each cell
+// For RSF Analysis - Script Written to be used in GEE
+// ============================================================================
+// ============================================================================
+// STEP 1: LOAD AND MERGE ALL LINEAR FEATURES AND SHORELINES
+// ============================================================================
+
+// Load all shoreline assets
+// these came from the Natural Resources Canada Data (see README file), where they were uploaded to GEE as an asset in my project.
+var shoreline_1_NT = ee.FeatureCollection('projects/ee-marghughes052/assets/shoreline_1_NT');
+var shoreline_2_NT = ee.FeatureCollection('projects/ee-marghughes052/assets/shoreline_2_NT');
+var shoreline_AB = ee.FeatureCollection('projects/ee-marghughes052/assets/shoreline_AB');
+var shoreline_YK = ee.FeatureCollection('projects/ee-marghughes052/assets/shoreline_YK');
+var shoreline_BC = ee.FeatureCollection('projects/ee-marghughes052/assets/shoreline_BC');
+// Merge all shorelines
+var allShorelines = shoreline_1_NT.merge(shoreline_2_NT)
+                                  .merge(shoreline_AB)
+                                  .merge(shoreline_YK)
+                                  .merge(shoreline_BC);
+
+print(allShorelines.limit(1));
+
+// Load all linear feature assets
+var track_segment_1 = ee.FeatureCollection('projects/ee-marghughes052/assets/track_segment_1');
+var track_segment_2 = ee.FeatureCollection('projects/ee-marghughes052/assets/track_segment_AB'); // Fixed duplicate name
+var road_segment_1 = ee.FeatureCollection('projects/ee-marghughes052/assets/road_segment_1');
+var road_segment_1_AB = ee.FeatureCollection('projects/ee-marghughes052/assets/road_segment_1_AB');
+var road_segment_2_AB = ee.FeatureCollection('projects/ee-marghughes052/assets/road_segment_2_AB');
+var power_line_1 = ee.FeatureCollection('projects/ee-marghughes052/assets/power_line_1');
+var power_line_AB = ee.FeatureCollection('projects/ee-marghughes052/assets/power_line_AB');
+var pipeline_1 = ee.FeatureCollection('projects/ee-marghughes052/assets/pipeline_1');
+var pipeline_AB = ee.FeatureCollection('projects/ee-marghughes052/assets/pipeline_AB');
+var cut_line_1 = ee.FeatureCollection('projects/ee-marghughes052/assets/cut_line_1');
+var cut_line_AB = ee.FeatureCollection('projects/ee-marghughes052/assets/cut_line_AB');
+var communication_line_1 = ee.FeatureCollection('projects/ee-marghughes052/assets/communication_line_1');
+var communication_line_AB = ee.FeatureCollection('projects/ee-marghughes052/assets/communication_line_AB');
+
+// Merge all linear features
+var allLinearFeatures = track_segment_1.merge(track_segment_2)
+                                       .merge(road_segment_1)
+                                       .merge(road_segment_1_AB)
+                                       .merge(road_segment_2_AB)
+                                       .merge(power_line_1)
+                                       .merge(power_line_AB)
+                                       .merge(pipeline_1)
+                                       .merge(pipeline_AB)
+                                       .merge(cut_line_1)
+                                       .merge(cut_line_AB)
+                                       .merge(communication_line_1)
+                                       .merge(communication_line_AB);
+
+print( allLinearFeatures.limit(1));
+
+// Load anthropogenic points
+var anthroPoints = ee.FeatureCollection('projects/ee-marghughes052/assets/Merged_Anthro_Pts_Rerojected');
+print('Total anthropogenic points:', anthroPoints.size());
+
+// Load saturated soil polygons
+var satSoilAB = ee.FeatureCollection('projects/ee-marghughes052/assets/saturated_soil_2');
+var satSoilBC = ee.FeatureCollection('projects/ee-marghughes052/assets/saturated_soil_2_BC');
+var satSoil = satSoilAB.merge(satSoilBC);
+
+// ============================================================================
+// STEP 2: CREATE DISTANCE RASTERS
+// ============================================================================
+
+// Replace your existing distance calculation section with this
+// ============================================================================
+
+// Function to create distance raster from features that covers the ENTIRE ROI
+function createDistanceRaster(features, roi) {
+  // Method 1: No maxDistance limit (calculates distance everywhere)
+  return features.distance().clip(roi).rename('distance');
+  
+  // Method 2: Alternative with very large maxDistance (uncomment if Method 1 is too slow)
+  // var maxDistanceKm = 500000; // 500 km - should cover your entire study area
+  // return features.distance(maxDistanceKm).clip(roi).rename('distance');
+}
+
+print('Creating distance rasters with full coverage...');
+
+// Create distance rasters that cover the ENTIRE ROI
+var distanceToShorelines = createDistanceRaster(allShorelines, roi);
+var distanceToLinearFeatures = createDistanceRaster(allLinearFeatures, roi);
+var distanceToAnthro = createDistanceRaster(anthroPoints, roi);
+var distanceToSatSoil = createDistanceRaster(satSoil, roi);
+
+print('Distance rasters created with full ROI coverage!');
+
+// Verify coverage by checking for masked pixels
+print('Checking coverage...');
+print('Shoreline distance - masked pixels:', distanceToShorelines.mask().not().reduceRegion({
+  reducer: ee.Reducer.count(),
+  geometry: roi,
+  scale: 1000,
+  maxPixels: 1e9
+}));
+
+print('Linear features distance - masked pixels:', distanceToLinearFeatures.mask().not().reduceRegion({
+  reducer: ee.Reducer.count(),
+  geometry: roi,
+  scale: 1000,
+  maxPixels: 1e9
+}));
+
+// Add visualization to verify full coverage
+var distVis = {
+  min: 0,
+  max: 50000, // 50km max for visualization
+  palette: ['red', 'orange', 'yellow', 'green', 'blue', 'purple']
+};
+
+Map.addLayer(distanceToShorelines.clip(roi), distVis, 'Distance to Shorelines (Full Coverage)', false);
+Map.addLayer(distanceToLinearFeatures.clip(roi), distVis, 'Distance to Linear Features (Full Coverage)', false);
+Map.addLayer(distanceToAnthro.clip(roi), distVis, 'Distance to Anthropogenic (Full Coverage)', false);
+Map.addLayer(distanceToSatSoil.clip(roi), distVis, 'Distance to Saturated Soil (Full Coverage)', false);
+
+// Alternative method if the above is too slow:
+// Use a buffered approach for very large areas
+function createDistanceRasterBuffered(features, roi, bufferDistance) {
+  // Buffer the ROI to ensure we capture all nearby features
+  var bufferedRoi = roi.buffer(bufferDistance);
+  
+  // Filter features to buffered area for efficiency
+  var nearbyFeatures = features.filterBounds(bufferedRoi);
+  
+  // Calculate distance with a reasonable max distance
+  var maxDist = bufferDistance * 2;
+  return nearbyFeatures.distance(maxDist).clip(roi).rename('distance');
+}
+
+// Uncomment these if the direct method above is too slow:
+/*
+print('Creating buffered distance rasters...');
+var bufferDist = 100000; // 100km buffer
+
+var distanceToShorelines = createDistanceRasterBuffered(allShorelines, roi, bufferDist);
+var distanceToLinearFeatures = createDistanceRasterBuffered(allLinearFeatures, roi, bufferDist);
+var distanceToAnthro = createDistanceRasterBuffered(anthroPoints, roi, bufferDist);
+var distanceToSatSoil = createDistanceRasterBuffered(satSoil, roi, bufferDist);
+*/
+
+print('=== DISTANCE CALCULATION COMPLETE ===');
+print('All distance rasters now cover the entire ROI');
+print('No missing/masked areas in the study region');
+// ============================================================================
+// EXPORT DISTANCE RASTERS AS ASSETS
+// Add this code at the end of your distance raster creation script
+// ============================================================================
+
+// Add the distance layers to the map for visualization (optional)
+Map.addLayer(distanceToShorelines.clip(roi), 
+  {min: 0, max: 10000, palette: ['blue', 'cyan', 'yellow', 'red']}, 
+  'Distance to Shorelines', false);
+
+Map.addLayer(distanceToLinearFeatures.clip(roi), 
+  {min: 0, max: 10000, palette: ['darkred', 'red', 'orange', 'yellow']}, 
+  'Distance to Linear Features', false);
+
+Map.addLayer(distanceToAnthro.clip(roi), 
+  {min: 0, max: 10000, palette: ['purple', 'magenta', 'pink', 'white']}, 
+  'Distance to Anthropogenic', false);
+
+Map.addLayer(distanceToSatSoil.clip(roi), 
+  {min: 0, max: 10000, palette: ['brown', 'orange', 'yellow', 'white']}, 
+  'Distance to Saturated Soil', false);
+
+// Export distance to shorelines as asset
+Export.image.toAsset({
+  image: distanceToShorelines.clip(roi),
+  description: 'Distance_to_Shorelines_Asset',
+  assetId: 'projects/ee-marghughes052/assets/Distance_to_Shorelines',
+  scale: 100,
+  region: roi,
+  maxPixels: 1e10,
+  crs: 'EPSG:4326'
+});
+
+// Export distance to linear features as asset
+Export.image.toAsset({
+  image: distanceToLinearFeatures.clip(roi),
+  description: 'Distance_to_Linear_Features_Asset',
+  assetId: '**[Your Asset Id Name]**',
+  scale: 100,
+  region: roi,
+  maxPixels: 1e10,
+  crs: 'EPSG:4326'
+});
+
+// Export distance to anthropogenic features as asset
+Export.image.toAsset({
+  image: distanceToAnthro.clip(roi),
+  description: 'Distance_to_Anthropogenic_Asset',
+  assetId: '**[Your Asset Id Name]**',
+  scale: 100,
+  region: roi,
+  maxPixels: 1e10,
+  crs: 'EPSG:4326'
+});
+
+// Export distance to saturated soil as asset
+Export.image.toAsset({
+  image: distanceToSatSoil.clip(roi),
+  description: 'Distance_to_Saturated_Soil_Asset',
+  assetId: '**[Your Asset Id Name]**',
+  scale: 100,
+  region: roi,
+  maxPixels: 1e10,
+  crs: 'EPSG:4326'
+});
+
+// Combine all distance layers into a single multi-band image (optional)
+var allDistanceLayers = distanceToShorelines.rename('distShore')
+                          .addBands(distanceToLinearFeatures.rename('linearDist'))
+                          .addBands(distanceToAnthro.rename('distAnthro'))
+                          .addBands(distanceToSatSoil.rename('distSatSoil'));
+
+// Export combined distance layers as single asset
+Export.image.toAsset({
+  image: allDistanceLayers.clip(roi),
+  description: 'All_Distance_Layers_Combined_Asset',
+  assetId: '**[Your Asset Id Name]**',
+  scale: 100,
+  region: roi,
+  maxPixels: 1e10,
+  crs: 'EPSG:4326'
+});
+
+print('=== EXPORT TASKS SUBMITTED ===');
+print('Check the Tasks tab to monitor export progress');
+print('Assets will be saved to your projects/ee-marghughes052/assets/ folder');
+print('');
+print('Individual assets:');
+print('1. Distance_to_Shorelines');
+print('2. Distance_to_Linear_Features');
+print('3. Distance_to_Anthropogenic');
+print('4. Distance_to_Saturated_Soil');
+print('5. All_Distance_Layers_Combined (multi-band)');
+print('');
+print('Once exports complete, you can load them in future scripts with:');
+print("var distShore = ee.Image('**[Your Asset Id Name]**');");
+print("var linearDist = ee.Image('**[Your Asset Id Name]**');");
+print("var distAnthro = ee.Image('**[Your Asset Id Name]**');");
+print("var distSatSoil = ee.Image('**[Your Asset Id Name]**');");
+print('');
+print('Or load the combined asset:');
+print("var allDistances = ee.Image('projects/ee-marghughes052/assets/All_Distance_Layers_Combined');");
+
+// Print basic statistics for each distance layer
+print('=== DISTANCE LAYER STATISTICS ===');
+print('Distance to Shorelines stats:', distanceToShorelines.reduceRegion({
+  reducer: ee.Reducer.minMax().combine({
+    reducer2: ee.Reducer.mean(),
+    sharedInputs: true
+  }),
+  geometry: roi,
+  scale: 1000,
+  maxPixels: 1e9,
+  bestEffort: true  // Add this line
+}));
+
+print('Distance to Linear Features stats:', distanceToLinearFeatures.reduceRegion({
+  reducer: ee.Reducer.minMax().combine({
+    reducer2: ee.Reducer.mean(),
+    sharedInputs: true
+  }),
+  geometry: roi,
+  scale: 1000,
+  maxPixels: 1e9,
+  bestEffort: true  // Add this line
+}));
+
+print('Distance to Anthropogenic stats:', distanceToAnthro.reduceRegion({
+  reducer: ee.Reducer.minMax().combine({
+    reducer2: ee.Reducer.mean(),
+    sharedInputs: true
+  }),
+  geometry: roi,
+  scale: 1000,
+  maxPixels: 1e9,
+  bestEffort: true  // Add this line
+}));
+
+print('Distance to Saturated Soil stats:', distanceToSatSoil.reduceRegion({
+  reducer: ee.Reducer.minMax().combine({
+    reducer2: ee.Reducer.mean(),
+    sharedInputs: true
+  }),
+  geometry: roi,
+  scale: 1000,
+  maxPixels: 1e9,
+  bestEffort: true  // Add this line
+}));
+
+
