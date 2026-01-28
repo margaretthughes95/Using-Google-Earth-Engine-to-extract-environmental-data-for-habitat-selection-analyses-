@@ -1,0 +1,128 @@
+//==============================================================
+// EXTRACTING Distance Features - WORKING VERSION
+// Written by M Hughes 
+// to extract the distance to environmental features for further analysis using GEE
+// ===================================================================================
+
+// Load the telemetry points feature collection
+var pts = ee.FeatureCollection('**[Your Asset Name]**');
+
+// CREATE GEOMETRIES FROM LAT/LONG COLUMNS
+pts = pts.map(function(feature) {
+  var lon = ee.Number(feature.get('Long'));
+  var lat = ee.Number(feature.get('Lat'));
+  return feature.setGeometry(ee.Geometry.Point([lon, lat]));
+});
+
+// Directly select columns we need
+var selectedColumns = pts.select(['Lat', 'Long', 'Population', 'WLH_ID', 
+                                 'pointId', 'used', 'indexId']);
+                                 
+print(selectedColumns.limit(2), 'Selected Points');
+
+// Load all the distance rasters
+// These are the assets created in the Creating Distance To Layers Scripts 
+var distanceToLinear = ee.Image('**[Your Asset Name]**');
+var distanceToShorelines = ee.Image('**[Your Asset Name]**');
+var distanceToAnthro = ee.Image('**[Your Asset Name]**');
+var distanceToSatSoils = ee.Image('**[Your Asset Name]**');
+
+// Visualize the layers
+var visParams = {
+  min: 0,
+  max: 50000,
+  palette: ['blue', 'cyan', 'yellow', 'orange', 'red']
+};
+
+Map.addLayer(distanceToLinear, visParams, 'Distance to Linear', false);
+Map.addLayer(distanceToShorelines, visParams, 'Distance to Shorelines', false);
+Map.addLayer(distanceToAnthro, visParams, 'Distance to Anthro', false);
+Map.addLayer(distanceToSatSoils, visParams, 'Distance to SatSoils', false);
+// User memory limit exceeded - comment out. 
+//Map.addLayer(selectedColumns, {color: 'red'}, 'Sample Points', true);
+//Map.centerObject(selectedColumns, 6);
+
+// EXTRACT VALUES - ONE LAYER AT A TIME
+print('=== EXTRACTING VALUES ===');
+
+// Extract Linear Features distance
+var ptsWithLinear = distanceToLinear.reduceRegions({
+  collection: selectedColumns,
+  reducer: ee.Reducer.first(),
+  scale: 100
+}).map(function(f) {
+  return f.set('Distance_to_Linear_Features', f.get('first'))
+          .set('first', null); // Remove the temporary 'first' property
+});
+
+// Extract Shorelines distance
+var ptsWithShorelines = distanceToShorelines.reduceRegions({
+  collection: ptsWithLinear,
+  reducer: ee.Reducer.first(),
+  scale: 100
+}).map(function(f) {
+  return f.set('Distance_to_Shorelines', f.get('first'))
+          .set('first', null);
+});
+
+// Extract Anthropogenic distance
+var ptsWithAnthro = distanceToAnthro.reduceRegions({
+  collection: ptsWithShorelines,
+  reducer: ee.Reducer.first(),
+  scale: 100
+}).map(function(f) {
+  return f.set('Distance_to_Anthropogenic', f.get('first'))
+          .set('first', null);
+});
+
+// Extract Saturated Soil distance
+var ptsWithAllDistances = distanceToSatSoils.reduceRegions({
+  collection: ptsWithAnthro,
+  reducer: ee.Reducer.first(),
+  scale: 100
+}).map(function(f) {
+  return f.set('Distance_to_Saturated_Soil', f.get('first'))
+          .set('first', null);
+});
+
+// Select final columns for export
+var sampledPoints = ptsWithAllDistances.select(
+  ['Lat', 'Long', 'Population', 'WLH_ID', 'pointId', 'used', 'indexId', 
+   'Distance_to_Linear_Features', 'Distance_to_Shorelines', 
+   'Distance_to_Anthropogenic', 'Distance_to_Saturated_Soil'],
+  null,
+  false
+);
+
+// Print sample to verify values
+//print(sampledPoints.limit(5), 'Points with All Distance Values');
+
+// Check for any null values
+// will run into memory issues comment out
+//var nullCheck = sampledPoints.limit(100).aggregate_histogram('Distance_to_Linear_Features');
+//print('Sample of Linear distance values (check for nulls):', nullCheck);
+
+// FAST SAMPLE CHECK - Only print first 2 features
+print('=== SAMPLE CHECK (first 2 points only) ===');
+var sample1 = ee.Feature(sampledPoints.toList(1, 0).get(0));
+var sample2 = ee.Feature(sampledPoints.toList(1, 1).get(0));
+
+print('Sample Point 1:', sample1.toDictionary());
+print('Sample Point 2:', sample2.toDictionary());
+
+// Export to Google Drive
+Export.table.toDrive({
+  collection: sampledPoints,
+  description: 'All_Distance_Features_Extraction',
+  folder: '**[Your Folder Name]**',
+  fileNamePrefix: '**[Your File Name]**',
+  fileFormat: 'CSV'
+});
+
+print('=== READY TO EXPORT ===');
+print('Check the output above for sample values.');
+print('If values look good, go to the Tasks tab and click RUN to start the export.');
+print('Expected columns in CSV:');
+print('Lat, Long, Population, WLH_ID, pointId, used, indexId,');
+print('Distance_to_Linear_Features, Distance_to_Shorelines,');
+print('Distance_to_Anthropogenic, Distance_to_Saturated_Soil');
