@@ -1,0 +1,133 @@
+//================================================
+// KMB RSF RE-RUN USING MEM AND 100 AVAILABLE POINTS 
+// WRITTEN BY M HUGHES ON JAN 19, 2026
+// TO UPDATE RSF MANUSCRIPT
+// NOTE - roi is drawn manually in GEE 
+// NOTE - we chose to ONLY use the leaf_area_index_high_vegetation - Vegetation >5m (trees) but you can choose to also include leaf_area_index_low_vegetation - Vegetation <5m (shrubs, grasses, low plants)
+//==================================================
+
+// STEP 1: Load the telemetry points feature collection
+// This is your dataset that already has EVI sampled
+var pts = ee.FeatureCollection('**[Your Asset Name]**');
+// CREATE GEOMETRIES FROM LAT/LONG COLUMNS
+pts = pts.map(function(feature) {
+  var lon = ee.Number(feature.get('Long'));
+  var lat = ee.Number(feature.get('Lat'));
+  return feature.setGeometry(ee.Geometry.Point([lon, lat]));
+});
+
+print('Random points loaded');
+// Removed pts.size() - this causes memory issues with large datasets
+print('First 5 points:', pts.limit(5));
+
+// STEP 2: Convert date fields to ee.Date objects
+// This ensures each point has a properly formatted date for matching with imagery
+var convertToDateTime = function(feature) {
+  // Get the year, month, and day values from the feature
+  var year = ee.Number(feature.get('Year'));
+  var month = ee.Number(feature.get('Month'));
+  var day = ee.Number(feature.get('Day'));
+  
+  // Create a proper ee.Date object from Year-Month-Day values
+  var dateObj = ee.Date.fromYMD(year, month, day);
+  
+  // Add the computed date to the feature
+  return feature.set({'ComputedDate': dateObj});
+};
+
+// Apply the date conversion to all points
+var ptsWithDateTime = pts.map(convertToDateTime);
+print('Points with dates computed - sample:', ptsWithDateTime.limit(5));
+
+// STEP 3: Create bounding box for the study area
+// Buffer by 10km to ensure all points are included
+//var roi = ptsWithDateTime.geometry().bounds().buffer(10000); 
+//Map.addLayer(ptsWithDateTime, {color: 'red'}, 'Sample Points');
+Map.centerObject(roi);
+
+// STEP 4: Load ECMWF ERA5-Land dataset for canopy cover
+// This dataset provides daily Leaf Area Index (LAI) values from 2000-2024
+// LAI is a measure of canopy cover - higher values = more vegetation/canopy
+// Clipping to ROI reduces memory usage significantly
+var canopyDataset = ee.ImageCollection('ECMWF/ERA5_LAND/DAILY_AGGR')
+                      .filter(ee.Filter.date('2000-01-01', '2024-12-31'))
+                      .select('leaf_area_index_high_vegetation')
+                      .map(function(image) {
+                        return image.clip(roi);
+                      });
+
+print('Canopy dataset loaded');
+
+// STEP 5: Visualize a sample canopy layer (optional - can comment out to reduce memory)
+var sampleCanopy = canopyDataset.filterDate('2020-06-01', '2020-06-02').first();
+Map.addLayer(
+    sampleCanopy, 
+    {min: 0, max: 6, palette: ['white', 'yellow', 'green', 'darkgreen']}, 
+    'Sample Canopy Cover (June 2020)'
+);
+
+// STEP 6: Function to extract date-specific canopy cover at each point
+// This samples the canopy value from the image that matches each point's date
+var extractCanopyData = function(feature) {
+  var pointDate = ee.Date(feature.get('ComputedDate')); // Get the date of this point
+  var pointGeometry = feature.geometry(); // Get the point's location
+  
+  // Filter the canopy dataset to get the image for this specific date
+  // Using a 1-day window to match the exact date
+  var canopyImage = canopyDataset
+    .filterDate(pointDate, pointDate.advance(1, 'day'))
+    .first();
+  
+  // Sample the canopy cover value at this point location
+  // Using ee.Algorithms.If to handle cases where no image exists for that date
+  var canopyValue = ee.Algorithms.If(
+    ee.Algorithms.IsEqual(canopyImage, null), // Check if image exists for this date
+    ee.Number(-9999), // If no image: set to -9999 (missing data flag)
+    ee.Number(canopyImage.reduceRegion({ // If image exists: sample it
+      reducer: ee.Reducer.first(), // Get the pixel value at the point
+      geometry: pointGeometry,
+      scale: 11132, // ECMWF ERA5-Land native resolution (~11km)
+      maxPixels: 1e9
+    }).get('leaf_area_index_high_vegetation')) // Extract the LAI value
+  );
+  
+  // Return the feature with the new canopyCover property added
+  // This preserves all existing properties (including EVI data)
+  return feature.set('canopyCover', canopyValue);
+};
+
+// STEP 7: Apply the canopy extraction function to all points
+// GEE uses lazy evaluation - no memory used until export runs
+var pointsWithCanopy = ptsWithDateTime.map(extractCanopyData);
+
+// STEP 8: Check a small sample of results before export
+// Only checking 10 points to avoid memory issues
+print('Sample of points with canopy data:', pointsWithCanopy.limit(10));
+
+// NOTE: We skip checking for missing data across all points as this causes memory errors
+// You can check for -9999 values after downloading the CSV
+
+// STEP 9: Export to Google Drive as CSV
+// GEE handles large exports automatically by batching server-side
+// This processes ALL points regardless of console memory limits
+Export.table.toDrive({ 
+  collection: pointsWithCanopy, 
+  description: 'KMB_MEM_EVI_Canopy_DateSpecific', // Task name in GEE Tasks tab
+  folder: ' ', // Google Drive folder name
+  fileNamePrefix: ' ', // Output CSV filename
+  fileFormat: 'CSV',
+  selectors: ['Date', 'DateTime', 'Day', 'EVI', 'EVI_days_from_point', 
+              'EVI_image_date', 'Lat', 'Long', 'Month', 'Point_date', 
+              'Population', 'Time', 'WLH_ID', 'Year', 'pointId', 
+              'used', 'indexId', 'canopyCover'] // All original columns plus canopyCover
+});
+
+// STEP 10: Print confirmation message
+print('========================================');
+print('Export task created successfully!');
+print('Click "Run" in the Tasks tab to start the export.');
+print('This will sample DATE-SPECIFIC canopy cover for ALL points in your dataset.');
+print('The export runs server-side and is NOT limited by console memory.');
+print('Canopy values represent Leaf Area Index on the date each point was recorded.');
+print('Check the CSV after export for any -9999 values (missing data).');
+print('========================================');
