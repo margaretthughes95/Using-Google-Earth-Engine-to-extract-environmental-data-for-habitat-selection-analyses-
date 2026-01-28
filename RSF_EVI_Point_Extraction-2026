@@ -1,0 +1,262 @@
+// ============================================================================
+// EXTRACT EVI (ENHANCED VEGETATION INDEX) FOR RANDOM POINTS
+// Written by M Hughes to be run in GEE 
+// This was first step in running - when EVI was extracted in R this was checked, and an indexId value was added to data 
+//indexId was a unique row identifier to make merging all extracted data together (so they could run simultaneously instead of building blocks)
+// NOTE - roi was drawn manually in GEE 
+// NOTE this was done on a yearly basis because of the amount of data- extraction was for each year and then these yearly files were merged together.
+// in previous version of this script this was extracted as a time series and then the closest date was kept (filtering all others out) but this resulted in WAY too much data so we simplified but that is also an option.
+// ============================================================================
+// EVI from MODIS Terra at 500m resolution, 16-day composite
+// Finds the closest EVI image to each point's date (Day, Month, Year)
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// STEP 1: IMPORT YOUR RANDOM POINTS
+// ----------------------------------------------------------------------------
+
+var pts = ee.FeatureCollection('**[Your Asset Name]**');
+
+// Add geometry from Lat/Long columns
+var addGeometry = function(feature) {
+  var lat = ee.Number(feature.get('Lat'));
+  var lon = ee.Number(feature.get('Long'));
+  return feature.setGeometry(ee.Geometry.Point([lon, lat]));
+};
+
+pts = pts.map(addGeometry);
+
+print('Random points loaded');
+print('Total points:', pts.size());
+print('First 5 points:', pts.limit(5));
+
+// Add points to map
+//Map.addLayer(pts, {color: 'red'}, 'Random Points');
+Map.centerObject(pts, 8);
+
+// ----------------------------------------------------------------------------
+// STEP 2: LOAD MODIS EVI DATASET
+// ----------------------------------------------------------------------------
+
+// MODIS Terra Vegetation Indices (MOD13A1.061)
+// Provides EVI at 500m resolution every 16 days
+// EVI range: -2000 to 10000 (need to scale by 0.0001 to get actual values)
+var modis = ee.ImageCollection('MODIS/061/MOD13A1');
+
+print('');
+print('--- MODIS EVI Dataset Info ---');
+print('MODIS bands:', modis.first().bandNames());
+print('Resolution: 500m');
+print('Temporal: 16-day composite (2 images per month)');
+print('Coverage: Global');
+
+// ----------------------------------------------------------------------------
+// STEP 3: FUNCTION TO ADD EVI TO EACH POINT
+// ----------------------------------------------------------------------------
+
+var addEVItoPoint = function(feature) {
+  
+  // --- Extract date from point attributes ---
+  // Points have Day, Month, Year columns
+  var year = ee.Number(feature.get('Year'));
+  var month = ee.Number(feature.get('Month'));
+  var day = ee.Number(feature.get('Day'));
+  
+  // --- Construct date string (YYYY-MM-DD format) ---
+  // Pad month and day with leading zeros if single digit
+  var monthStr = month.format('%02d');  // e.g., 1 becomes "01"
+  var dayStr = day.format('%02d');      // e.g., 5 becomes "05"
+  var yearStr = year.format('%d');       // e.g., 2023 stays "2023"
+  var dateStr = yearStr.cat('-').cat(monthStr).cat('-').cat(dayStr);
+  
+  // Convert to Earth Engine Date object
+  var pointDate = ee.Date(dateStr);
+  
+  // --- Get point geometry ---
+  var point = feature.geometry();
+  
+  // --- Find MODIS image closest to point date ---
+  // MODIS provides images every 16 days
+  // Filter to ±32 days (2 MODIS cycles) to find closest image
+  var eviImage = modis
+    .filterDate(pointDate.advance(-16, 'day'), pointDate.advance(16, 'day'))
+    .filterBounds(point)  // Only get images that cover this location
+    .sort('system:time_start')  // Sort by date
+    .first();  // Get the closest one
+  
+  // Select the EVI band and scale to actual values
+  // Raw EVI values are scaled by 10000, so divide by 10000
+  // This converts range from [-2000, 10000] to [-0.2, 1.0]
+  var evi = eviImage.select('EVI').multiply(0.0001);
+  
+  // -------------------------------------------------------------------------
+  // SAMPLE EVI AT POINT ONLY
+  // -------------------------------------------------------------------------
+  
+  // Get EVI value at the exact point location
+  var eviAtPoint = evi.reduceRegion({
+    reducer: ee.Reducer.first(),  // Get the value at this point
+    geometry: point,
+    scale: 500,  // MODIS native resolution is 500m
+    maxPixels: 1e9
+  }).get('EVI');
+  
+  // --- Get the actual date of the MODIS image used ---
+  // This tells us how close the image date was to the point date
+  var eviImageDate = ee.Date(eviImage.get('system:time_start'));
+  var eviImageDateStr = eviImageDate.format('YYYY-MM-dd');
+  
+  // Calculate how many days difference between point and image
+  var daysDiff = eviImageDate.difference(pointDate, 'day');
+  
+  // -------------------------------------------------------------------------
+  // RETURN FEATURE WITH ALL ORIGINAL COLUMNS + NEW EVI COLUMNS
+  // -------------------------------------------------------------------------
+  
+  return feature.set({
+    // EVI value (scaled to actual range: -0.2 to 1.0)
+    'EVI': eviAtPoint,
+    
+    // Temporal information about the EVI image used
+    'EVI_image_date': eviImageDateStr,  // Date of MODIS image
+    'EVI_days_from_point': daysDiff,    // Days between point and image
+    'Point_date': dateStr                // Original point date for reference
+  });
+};
+
+// ----------------------------------------------------------------------------
+// STEP 4: APPLY FUNCTION TO ALL POINTS
+// ----------------------------------------------------------------------------
+
+print('');
+print('========================================');
+print('   PROCESSING EVI DATA                 ');
+print('========================================');
+print('Extracting EVI for all points...');
+print('Finding closest MODIS image to each point date...');
+print('This may take several minutes...');
+
+// Map the function over all points
+// This preserves all original columns and adds new EVI columns
+var ptsWithEVI = pts.map(addEVItoPoint);
+
+// ----------------------------------------------------------------------------
+// STEP 5: PRINT EXAMPLES TO VERIFY RESULTS
+// ----------------------------------------------------------------------------
+
+print('');
+print('--- RESULTS PREVIEW ---');
+print('Total points with EVI:', ptsWithEVI.size());
+print('First 5 points:', ptsWithEVI.limit(5));
+
+// Print detailed look at one example
+var example = ee.Feature(ptsWithEVI.first());
+print('');
+print('--- DETAILED EXAMPLE (First Point) ---');
+print('WLH_ID:', example.get('WLH_ID'));
+print('Point ID:', example.get('pointId'));
+print('Used (1) or Available (0):', example.get('used'));
+print('Point date:', example.get('Point_date'));
+print('MODIS image date used:', example.get('EVI_image_date'));
+print('Days between point and image:', example.get('EVI_days_from_point'));
+print('Location (Lat, Long):', example.get('Lat'), ',', example.get('Long'));
+print('');
+print('EVI VALUE:');
+print('  At point:', example.get('EVI'));
+
+// ----------------------------------------------------------------------------
+// STEP 6: EXPORT TO GOOGLE DRIVE
+// ----------------------------------------------------------------------------
+
+// Export the FeatureCollection as CSV to your Google Drive folder
+Export.table.toDrive({
+  collection: ptsWithEVI,  // Points with all original + EVI columns
+  description: 'SouthernMountain_2024_ratio100_iter1_EVI',  // Task name in Tasks tab
+  folder: ' ',  // Your folder
+  fileNamePrefix: ' ',  // Output filename
+  fileFormat: 'CSV'  // Export as CSV
+});
+
+print('');
+print('========================================');
+print('   EXPORT TASK CREATED                 ');
+print('========================================');
+print('Go to Tasks tab (right panel) and click RUN');
+print('File will be saved to:');
+print('  KMB_RSF_MEM_GEE_Extraction/');
+print('  **[Your File Name]**');
+
+// ----------------------------------------------------------------------------
+// STEP 7: VISUALIZE ON MAP (OPTIONAL)
+// ----------------------------------------------------------------------------
+
+// Get a sample MODIS image for visualization
+var vizDate = ee.Date('2023-06-15');
+var vizModis = modis
+  .filterDate(vizDate.advance(-16, 'day'), vizDate.advance(16, 'day'))
+  .filterBounds(pts.geometry().bounds())
+  .first();
+
+// Scale EVI to actual values for visualization
+var vizEVI = vizModis.select('EVI').multiply(0.0001);
+
+// Visualization parameters for EVI
+// EVI typically ranges from -0.2 to 1.0
+// Higher values = more/healthier vegetation
+var eviVis = {
+  min: -0.2,
+  max: 0.8,
+  palette: ['#FFFFFF', '#CE7E45', '#DF923D', '#F1B555', '#FCD163',
+            '#99B718', '#74A901', '#66A000', '#529400', '#3E8601',
+            '#207401', '#056201', '#004C00', '#023B01', '#012E01']
+};
+
+// Add EVI layer (turned off by default)
+Map.addLayer(vizEVI.clip(pts.geometry().bounds()), eviVis, 'EVI (Sample)', false);
+
+// Add your points colored by used/available
+var usedPoints = pts.filter(ee.Filter.eq('used', 1));
+var availPoints = pts.filter(ee.Filter.eq('used', 0));
+Map.addLayer(usedPoints, {color: 'blue'}, 'Used Points', false);
+Map.addLayer(availPoints, {color: 'orange'}, 'Available Points', false);
+
+// ----------------------------------------------------------------------------
+// INTERPRETATION GUIDE
+// ----------------------------------------------------------------------------
+
+print('');
+print('========================================');
+print('     IMPORTANT INFORMATION             ');
+print('========================================');
+print('');
+print('DATA SOURCE: MODIS Terra Vegetation Indices');
+print('  Collection: MODIS/061/MOD13A1');
+print('  - Spatial resolution: 500m');
+print('  - Temporal resolution: 16-day composite');
+print('  - Coverage: Global');
+print('');
+print('EVI (ENHANCED VEGETATION INDEX):');
+print('  - Range: -0.2 to 1.0 (after scaling)');
+print('  - Higher values = more/healthier vegetation');
+print('  - Typical values:');
+print('    * Dense vegetation: 0.4 - 0.8');
+print('    * Moderate vegetation: 0.2 - 0.4');
+print('    * Sparse vegetation: 0.1 - 0.2');
+print('    * Bare soil/snow: -0.2 - 0.1');
+print('');
+print('TEMPORAL MATCHING:');
+print('  - MODIS provides images every 16 days');
+print('  - Code finds closest image within ±32 days');
+print('  - Check "EVI_days_from_point" column to see');
+print('    how close the match was (ideally < 16 days)');
+print('');
+print('OUTPUT COLUMNS (ORIGINAL + NEW):');
+print('  ORIGINAL COLUMNS:');
+print('    - WLH_ID, Population, Date, DateTime');
+print('    - Lat, Long, Month, Day, Year, Time');
+print('    - pointId, used, Sex');
+print('  NEW EVI COLUMNS:');
+print('    - EVI: EVI at exact point location');
+print('    - EVI_image_date: Date of MODIS image used');
+print('    - EVI_days_from_point: Days between point & image');
+print('    - Point_date: Original date of the point');
